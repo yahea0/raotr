@@ -18,8 +18,10 @@ import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.round
 
 class AnwebClient(
     private val binder: WifiNetworkBinder,
@@ -207,11 +209,11 @@ class AnwebClient(
 
     private fun md5(input: String): String {
         val bytes = MessageDigest.getInstance("MD5").digest(input.toByteArray())
-        return bytes.joinToString("") { "%02x".format(it) }
+        return bytes.joinToString("") { "%02x".format(Locale.US, it) }
     }
 
     private fun buildDigestAuthHeader(cfg: RouterConfig, method: String, uri: String): String {
-        val ncHex = "%08x".format(digestNc++)
+        val ncHex = "%08x".format(Locale.US, digestNc++)
         val cnonce = UUID.randomUUID().toString().replace("-", "").take(16)
         val ha1 = md5("${cfg.username}:$digestRealm:${cfg.password}")
         val ha2 = md5("$method:$uri")
@@ -287,7 +289,6 @@ class AnwebClient(
         val cfg = prefs.loadConfig()
         val base = baseUrl(cfg)
 
-        // Fetch full or network config via ANWEB GetConfig
         val configResp = callRpc("GetConfig", JSONObject().apply {
             put("ParameterNames", JSONArray().put("Device."))
         })
@@ -296,7 +297,6 @@ class AnwebClient(
             cachedConfigTree = configResp.optJSONObject("result")
         }
 
-        // Fetch formal TR-181 Datamodel schema once for action discovery
         if (cachedDatamodelTree == null) {
             val dmResp = callRpc("GetDatamodel", JSONObject().apply {
                 put("ParameterNames", JSONArray().put("Device."))
@@ -307,7 +307,6 @@ class AnwebClient(
             }
         }
 
-        // Mine ANWEB frontend js_list.js once to capture exact Reconnect RPC hints
         if (discoveredReconnectHint.isEmpty()) {
             try {
                 val client = binder.buildWifiClient(timeoutSec = 8L)
@@ -351,7 +350,6 @@ class AnwebClient(
                     }
                 }
 
-                // Default Gateway tracking
                 for (k in keys) {
                     if (k.equals("DefaultGateway", true) || k.equals("DefaultConnection", true)) {
                         val v = obj.optString(k, "")
@@ -371,7 +369,7 @@ class AnwebClient(
                     }
                     if (k.contains("NetworkMode", true) || k.contains("PreferMode", true) ||
                         k.contains("ModemMode", true) || k.contains("AccessTechnology", true) ||
-                        k.equals("Mode", true) && path.contains("Modem", true)
+                        (k.equals("Mode", true) && path.contains("Modem", true))
                     ) {
                         val p = if (path.isEmpty()) k else "$path.$k"
                         foundModemModes.add(p)
@@ -393,7 +391,6 @@ class AnwebClient(
                     }
                 }
 
-                // Detect WAN Connections (Pelephone-1 (auto), mobile, etc.)
                 val name = obj.optString("Name", "")
                     .ifEmpty { obj.optString("Alias", "") }
                     .ifEmpty { obj.optString("ConnectionName", "") }
@@ -458,7 +455,6 @@ class AnwebClient(
         healthCheckNodes = foundHealth.toList()
         mtuPaths = foundMtu.toList()
 
-        // Ensure UI always shows clear status even on stripped firmware trees
         val summary = buildString {
             append("تم اكتشاف ${foundConns.size} اتصال WAN")
             if (dnsPaths.isNotEmpty()) append(" • ${dnsPaths.size} عقد DNS")
@@ -516,25 +512,15 @@ class AnwebClient(
         }
     }
 
-    /**
-     * تنشيط الشبكة بطريقة ذكية بدون قطع الاتصال نهائياً (0ms Downtime):
-     * 1) قياس زمن الاستجابة للراوتر ومزامنة الجلسة.
-     * 2) تحفيز الراوتر نفسه لإرسال حزمة Ping من مودم الـ 3G عبر /websocket أو RPC لإيقاظ قناة CELL_DCH.
-     * 3) إرسال نبضات تنشيط متوازية للـ DNS و TCP عبر الواي فاي لتحديث جداول NAT.
-     */
     suspend fun smartZeroDropRefresh(): Triple<Boolean, Int, String> = withContext(Dispatchers.IO) {
         val cfg = prefs.loadConfig()
-        val tRouter0 = System.nanoTime()
         val routerTcp = binder.measureTcpRtt(cfg.routerIp, 80, 1800)
-        val routerMs = if (routerTcp > 0) routerTcp else ((System.nanoTime() - tRouter0) / 1_000_000L).toInt()
 
-        // Step 1: Gentle router-side wake-up ping via ANWEB WebSocket / RPC (strict IP only, zero drop)
         var routerKickOk = false
         if (authenticate(false)) {
             routerKickOk = triggerRouterSidePing(cfg.routerIp, cfg.probeHost)
         }
 
-        // Step 2: Parallel non-disruptive phone keepalive probes bound strictly to Wi-Fi
         val probes = listOf(
             async { binder.sendUdpDnsProbe(cfg.probeHost, "cloudflare.com", 2000) },
             async { binder.sendUdpDnsProbe(cfg.secondaryProbeHost, "google.com", 2000) },
@@ -595,9 +581,6 @@ class AnwebClient(
         }
     }
 
-    /**
-     * تنفيذ RECONNECT لبروفايل mobile (أو أي بروفايل محدد) عبر ANWEB JSON-RPC 2.0
-     */
     suspend fun reconnectWan(requestedName: String = ""): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val cfg = prefs.loadConfig()
         val targetName = requestedName.ifEmpty { cfg.targetConnection }.ifEmpty { "mobile" }
@@ -610,7 +593,6 @@ class AnwebClient(
                 return@withContext false to "تعذر تسجيل الدخول للراوتر (${cfg.routerIp}) — تأكد من الاتصال بواي فاي الراوتر"
             }
 
-            // Discover connections if not cached
             if (AppRuntime.currentState().connections.isEmpty()) {
                 discoverAndSync()
             }
@@ -625,7 +607,6 @@ class AnwebClient(
             if (targetConn != null) {
                 candidatePaths.add(targetConn.path)
             }
-            // Standard ANWEB WAN paths on DWR-921 C1/C3 as fallback
             candidatePaths.addAll(
                 listOf(
                     "Device.Network.Connection.2",
@@ -638,7 +619,6 @@ class AnwebClient(
             var rpcSucceeded = false
             var methodUsed = ""
 
-            // Strategy 1: Native ANWEB Execute Reconnect action
             for (path in candidatePaths.distinct()) {
                 val actions = listOf(
                     "Execute" to JSONObject().apply {
@@ -663,7 +643,6 @@ class AnwebClient(
                 if (rpcSucceeded) break
             }
 
-            // Strategy 2: Soft Enable=false -> ApplyChanges -> Enable=true -> ApplyChanges
             if (!rpcSucceeded) {
                 for (path in candidatePaths.distinct().take(3)) {
                     val disableRes = setSingleParam("$path.Enable", false)
@@ -686,7 +665,6 @@ class AnwebClient(
                 return@withContext false to "الراوتر لم يقبل أمر Reconnect القياسي — افتح تبويب الراوتر المباشر لإتمامه بضغطة"
             }
 
-            // Wait and verify real internet restoration
             val tStart = System.currentTimeMillis()
             var recovered = false
             var finalPing = -1
@@ -699,7 +677,7 @@ class AnwebClient(
                     break
                 }
             }
-            val sec = "%.1f".format((System.currentTimeMillis() - tStart) / 1000.0)
+            val sec = String.format(Locale.US, "%.1f", (System.currentTimeMillis() - tStart) / 1000.0)
             AppRuntime.updateState {
                 it.copy(
                     healCount = it.healCount + 1,
@@ -953,7 +931,7 @@ class AnwebClient(
                             bytesRead += r
                         }
                         val sec = ((System.nanoTime() - t0) / 1_000_000_000.0).coerceAtLeast(0.05)
-                        mbps = ((bytesRead * 8.0) / 1_000_000.0) / sec
+                        mbps = round((((bytesRead * 8.0) / 1_000_000.0) / sec) * 100.0) / 100.0
                     }
                 }
             } catch (e: Exception) {
@@ -961,13 +939,13 @@ class AnwebClient(
             }
 
             val obj = JSONObject().apply {
-                put("downloadMbps", String.format("%.2f", mbps).toDouble())
+                put("downloadMbps", mbps)
                 put("bytes", bytesRead)
                 put("ping1Ms", ping1)
                 put("ping2Ms", ping2)
                 put("ok", bytesRead > 0)
             }
-            AppRuntime.addLog("INFO", "SPEED", "نتيجة الفحص: ${obj.optDouble("downloadMbps")} Mbps | بنج ${ping1}ms")
+            AppRuntime.addLog("INFO", "SPEED", "نتيجة الفحص: $mbps Mbps | بنج ${ping1}ms")
             obj
         } finally {
             AppRuntime.updateState { it.copy(busyAction = "") }
