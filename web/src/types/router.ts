@@ -1,3 +1,59 @@
+export type TabId = 'dashboard' | 'boost' | 'router' | 'settings';
+
+export interface RouterConfig {
+  routerIp: string;
+  username: string;
+  password: string;
+  targetConnection: string;
+  probeHost: string;
+  secondaryProbeHost: string;
+  heartbeatIntervalSec: number;
+  autoHealEnabled: boolean;
+  autoHealFailThreshold: number;
+  bindWifiStrictly: boolean;
+  keepScreenAwakeLock: boolean;
+}
+
+export interface WanConnection {
+  path: string;
+  name: string;
+  type: string;
+  status: string;
+  connected: boolean;
+  isDefaultGateway: boolean;
+  ipAddress: string;
+  gateway: string;
+  dnsServers: string;
+  networkMode: string;
+  mtu: number;
+  healthCheckEnabled: boolean;
+  healthCheckIp: string;
+}
+
+export interface PingSample {
+  timestamp: number;
+  internetMs: number;
+  routerMs: number;
+  ok: boolean;
+}
+
+export interface LogEntry {
+  timestamp: number;
+  level: 'OK' | 'INFO' | 'WARN' | 'ERR' | string;
+  tag: string;
+  message: string;
+}
+
+export interface RouterState {
+  wifiConnected: boolean;
+  wifiRssiDbm: number;
+  wifiLinkMbps: number;
+  wifiFreqMhz: number;
+  routerReachable: boolean;
+  routerAuthenticated: boolean;
+  authProtocol: string;
+  routerModel: string;
+  firmwareVersion: string;
   modemSignalText: string;
   modemNetworkType: string;
   modemOperator: string;
